@@ -1,0 +1,738 @@
+name: Build Ultron APK
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: android-actions/setup-android@v3
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+      - name: Create project files
+        run: |
+          mkdir -p ultron && cd ultron
+          mkdir -p "$(dirname 'README.md')"
+          cat > 'README.md' <<'ULTRON_EOF_7'
+          # ULTRON - Screen-Seeing Voice Assistant
+
+          Say **"Ultron"** anywhere on your phone (even with the app closed) and give a command:
+          *"search for shoes"*, *"comment nice photo"*, *"open WhatsApp and message Dad I'm late"* —
+          Ultron sees your screen and performs the actions for you.
+
+          ## What it does
+          - **Always listening in background** — foreground service + wake word, survives app being swiped away
+          - **Sees your screen** — Accessibility Service reads on-screen text + takes real screenshots
+          - **Cloud AI brain** — Gemini decides what to tap/type/swipe
+          - **Acts** — taps, swipes, scrolls, and typing executed automatically
+
+          ## Build it (5 steps, no coding)
+          1. Install **Android Studio** (free) on any computer
+          2. Copy this `ultron` folder to the computer and open it in Android Studio
+          3. Get 1 FREE key (2 minutes):
+             - Gemini API key -> https://aistudio.google.com (the AI brain)
+          4. Plug in your Android phone (enable Developer Options + USB debugging) and press **Run**
+             in Android Studio — the APK installs itself on your phone.
+          5. Open Ultron, paste the Gemini key, tap **Activate Ultron**, then enable
+             **Screen Access** when prompted. Done.
+
+          ## Wake word = "Ultron"
+          Uses the phone's built-in speech recognition - no Picovoice, no extra keys.
+          Say "Ultron search for shoes" in one go, or say "Ultron", wait, then give the command.
+          Needs internet for best accuracy. Your phone may beep or flicker the mic icon while listening.
+
+          ## Architecture
+          - `UltronService` — foreground microphone service, listens for "Ultron" 24/7
+          - `CommandListener` — Android speech recognizer for your command
+          - `UltronAccessibilityService` — reads the screen tree, screenshots, performs gestures
+          - `GeminiClient` — sends command + screenshot to Gemini, receives an action plan
+          - Action loop: wake word -> command -> screenshot -> AI plan -> tap/swipe/type -> done
+
+          ## Important
+          - Android only (iPhone does not allow this level of control)
+          - The phone mic stays active for the wake word (that's how "OK Google" works too)
+          - Only use on your own device/accounts; automated actions on some apps may
+            violate their terms
+
+          ## Build WITHOUT a computer (from your phone)
+          1. Create a free account at github.com
+          2. Create a new repository named "ultron"
+          3. Upload ALL files/folders from this zip (including .github folder)
+          4. Wait ~10 minutes, then open the "Actions" tab -> click the green run
+             -> scroll down to "Artifacts" -> download "ultron-debug-apk"
+          5. Open the downloaded file on your phone -> Install -> done!
+             (Allow "install from unknown sources" when Android asks)
+          ULTRON_EOF_7
+          mkdir -p "$(dirname 'app/build.gradle.kts')"
+          cat > 'app/build.gradle.kts' <<'ULTRON_EOF_7'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+          android {
+              namespace = "com.ultron.assistant"
+              compileSdk = 34
+              defaultConfig {
+                  applicationId = "com.ultron.assistant"
+                  minSdk = 26
+                  targetSdk = 34
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+              buildTypes { release { isMinifyEnabled = false } }
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions { jvmTarget = "17" }
+              buildFeatures { viewBinding = true }
+          }
+          dependencies {
+              implementation("androidx.core:core-ktx:1.13.1")
+              implementation("androidx.appcompat:appcompat:1.7.0")
+              implementation("com.google.android.material:material:1.12.0")
+              implementation("com.squareup.okhttp3:okhttp:4.12.0")
+          }
+          ULTRON_EOF_7
+          mkdir -p "$(dirname 'app/src/main/AndroidManifest.xml')"
+          cat > 'app/src/main/AndroidManifest.xml' <<'ULTRON_EOF_7'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.RECORD_AUDIO" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+              <uses-permission android:name="android.permission.WAKE_LOCK" />
+
+              <queries>
+                  <intent>
+                      <action android:name="android.intent.action.MAIN" />
+                      <category android:name="android.intent.category.LAUNCHER" />
+                  </intent>
+              </queries>
+
+              <application
+                  android:label="Ultron"
+                  android:icon="@android:drawable/ic_lock_idle_alarm"
+                  android:theme="@style/Theme.Ultron">
+
+                  <activity android:name=".MainActivity" android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+
+                  <!-- Always-listening wake-word service: keeps Ultron alive in background -->
+                  <service
+                      android:name=".UltronService"
+                      android:exported="false"
+                      android:foregroundServiceType="microphone" />
+
+                  <!-- Sees the screen and performs taps/swipes/typing for Ultron -->
+                  <service
+                      android:name=".UltronAccessibilityService"
+                      android:exported="true"
+                      android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+                      <intent-filter>
+                          <action android:name="android.accessibilityservice.AccessibilityService" />
+                      </intent-filter>
+                      <meta-data
+                          android:name="android.accessibilityservice"
+                          android:resource="@xml/ultron_service_config" />
+                  </service>
+              </application>
+          </manifest>
+          ULTRON_EOF_7
+          mkdir -p "$(dirname 'app/src/main/java/com/ultron/assistant/CommandListener.kt')"
+          cat > 'app/src/main/java/com/ultron/assistant/CommandListener.kt' <<'ULTRON_EOF_7'
+          package com.ultron.assistant
+
+          import android.content.Context
+          import android.content.Intent
+          import android.os.Bundle
+          import android.os.Handler
+          import android.os.Looper
+          import android.speech.RecognitionListener
+          import android.speech.RecognizerIntent
+          import android.speech.SpeechRecognizer
+
+          /** Listens to the command you say right after "Ultron". */
+          object CommandListener {
+              fun listen(context: Context, onDone: () -> Unit = {}, onResult: (String) -> Unit) =
+                  Handler(Looper.getMainLooper()).post { start(context, onDone, onResult) }
+
+              private fun start(context: Context, onDone: () -> Unit, onResult: (String) -> Unit) {
+                  val rec = SpeechRecognizer.createSpeechRecognizer(context)
+                  val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                      putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                          RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                      putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
+                      putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+                  }
+                  rec.setRecognitionListener(object : RecognitionListener {
+                      override fun onResults(results: Bundle) {
+                          val said = results.getStringArrayList(
+                              SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
+                          rec.destroy()
+                          onDone()
+                          said?.let(onResult)
+                      }
+                      override fun onError(error: Int) { rec.destroy(); onDone() }
+                      override fun onReadyForSpeech(params: Bundle?) {}
+                      override fun onBeginningOfSpeech() {}
+                      override fun onRmsChanged(rmsdB: Float) {}
+                      override fun onBufferReceived(buffer: ByteArray?) {}
+                      override fun onEndOfSpeech() {}
+                      override fun onEvent(eventType: Int, params: Bundle?) {}
+                  })
+                  rec.startListening(intent)
+              }
+          }
+          ULTRON_EOF_7
+          mkdir -p "$(dirname 'app/src/main/java/com/ultron/assistant/GeminiClient.kt')"
+          cat > 'app/src/main/java/com/ultron/assistant/GeminiClient.kt' <<'ULTRON_EOF_7'
+          package com.ultron.assistant
+
+          import okhttp3.MediaType.Companion.toMediaType
+          import okhttp3.OkHttpClient
+          import okhttp3.Request
+          import okhttp3.RequestBody.Companion.toRequestBody
+          import org.json.JSONArray
+          import org.json.JSONObject
+          import java.util.concurrent.TimeUnit
+
+          /**
+           * Sends your command + what Ultron sees on screen to Gemini,
+           * and gets back a simple action plan (TAP / SWIPE / TYPE / SLEEP lines).
+           */
+          object GeminiClient {
+
+              private val client = OkHttpClient.Builder()
+                  .connectTimeout(30, TimeUnit.SECONDS)
+                  .readTimeout(60, TimeUnit.SECONDS)
+                  .build()
+
+              private const val MODEL = "gemini-2.0-flash"
+
+              fun ask(apiKey: String, command: String, screenTree: String,
+                      screenshotBase64: String, screenSize: String): String {
+                  val prompt = """
+          You are Ultron, a phone assistant that SEES the user's screen and ACTS for them.
+          User command: "$command"
+
+          Screen size in pixels: $screenSize
+          Current screen elements, each with the exact center coordinates to tap:
+          $screenTree
+
+          Rules:
+          - Reply ONLY with action lines, nothing else.
+          - Available actions:
+            TAP <x> <y>
+            SWIPE <x1> <y1> <x2> <y2>
+            TYPE <text>
+            OPEN <app name>   (launch an app, e.g. OPEN YouTube)
+            HOME
+            BACK
+            SLEEP <milliseconds>
+          - Use the exact center coordinates listed above when tapping. Prefer OPEN to launch apps.
+          - Do at most 6 actions. If the task needs confirmation or is unsafe, reply: SAY cannot do that
+          """.trimIndent()
+
+                  val parts = JSONArray()
+                  parts.put(JSONObject().put("text", prompt))
+                  if (screenshotBase64.isNotEmpty()) {
+                      parts.put(JSONObject().put("inlineData", JSONObject()
+                          .put("mimeType", "image/jpeg")
+                          .put("data", screenshotBase64)))
+                  }
+
+                  val body = JSONObject()
+                      .put("contents", JSONArray().put(JSONObject()
+                          .put("parts", parts)))
+                      .put("generationConfig", JSONObject()
+                          .put("temperature", 0.1)
+                          .put("maxOutputTokens", 512))
+                      .toString()
+
+                  val request = Request.Builder()
+                      .url("https://generativelanguage.googleapis.com/v1beta/models/" +
+                           "$MODEL:generateContent?key=$apiKey")
+                      .post(body.toRequestBody("application/json".toMediaType()))
+                      .build()
+
+                  client.newCall(request).execute().use { resp ->
+                      val json = JSONObject(resp.body?.string() ?: return "SAY no response")
+                      return json.getJSONArray("candidates")
+                          .getJSONObject(0)
+                          .getJSONObject("content")
+                          .getJSONArray("parts")
+                          .getJSONObject(0)
+                          .getString("text")
+                  }
+              }
+          }
+          ULTRON_EOF_7
+          mkdir -p "$(dirname 'app/src/main/java/com/ultron/assistant/MainActivity.kt')"
+          cat > 'app/src/main/java/com/ultron/assistant/MainActivity.kt' <<'ULTRON_EOF_7'
+          package com.ultron.assistant
+
+          import android.content.Intent
+          import android.os.Bundle
+          import android.provider.Settings
+          import android.widget.Button
+          import android.widget.EditText
+          import android.widget.TextView
+          import android.widget.Toast
+          import androidx.appcompat.app.AppCompatActivity
+
+          class MainActivity : AppCompatActivity() {
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  setContentView(R.layout.activity_main)
+
+                  val prefs = getSharedPreferences("ultron", MODE_PRIVATE)
+                  val etGemini = findViewById<EditText>(R.id.etGeminiKey)
+                  etGemini.setText(prefs.getString("gemini_key", ""))
+
+                  findViewById<Button>(R.id.btnStart).setOnClickListener {
+                      prefs.edit().putString("gemini_key", etGemini.text.toString().trim()).apply()
+                      if (etGemini.text.isEmpty()) {
+                          Toast.makeText(this, "Add your Gemini API key first", Toast.LENGTH_LONG).show()
+                          return@setOnClickListener
+                      }
+                      val perms = mutableListOf(android.Manifest.permission.RECORD_AUDIO)
+                      if (android.os.Build.VERSION.SDK_INT >= 33)
+                          perms.add(android.Manifest.permission.POST_NOTIFICATIONS)
+                      requestPermissions(perms.toTypedArray(), 1)
+                  }
+
+                  findViewById<Button>(R.id.btnAccessibility).setOnClickListener {
+                      startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                  }
+              }
+
+              override fun onRequestPermissionsResult(
+                  requestCode: Int, permissions: Array<out String>, grantResults: IntArray
+              ) {
+                  super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+                  val micIdx = permissions.indexOf(android.Manifest.permission.RECORD_AUDIO)
+                  if (micIdx >= 0 && grantResults[micIdx] == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                      startForegroundService(Intent(this, UltronService::class.java))
+                      findViewById<TextView>(R.id.tvStatus).text = "Status: Ultron is listening..."
+                  } else {
+                      Toast.makeText(this, "Microphone permission is required", Toast.LENGTH_LONG).show()
+                  }
+              }
+          }
+          ULTRON_EOF_7
+          mkdir -p "$(dirname 'app/src/main/java/com/ultron/assistant/UltronAccessibilityService.kt')"
+          cat > 'app/src/main/java/com/ultron/assistant/UltronAccessibilityService.kt' <<'ULTRON_EOF_7'
+          package com.ultron.assistant
+
+          import android.accessibilityservice.AccessibilityService
+          import android.accessibilityservice.GestureDescription
+          import android.content.Intent
+          import android.graphics.Bitmap
+          import android.graphics.Path
+          import android.graphics.Rect
+          import android.os.Build
+          import android.os.Bundle
+          import android.os.Handler
+          import android.os.Looper
+          import android.view.Display
+          import android.widget.Toast
+          import android.view.accessibility.AccessibilityEvent
+          import android.view.accessibility.AccessibilityNodeInfo
+          import java.io.ByteArrayOutputStream
+          import java.util.Base64
+
+          /**
+           * Ultron's eyes and hands:
+           * - "sees" the screen (root node text + a real screenshot)
+           * - performs taps, swipes, scrolls and typing for the AI
+           */
+          class UltronAccessibilityService : AccessibilityService() {
+
+              companion object { var instance: UltronAccessibilityService? = null }
+
+              override fun onServiceConnected() {
+                  instance = this
+              }
+
+              override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
+              override fun onInterrupt() {}
+
+              /** Main brain loop: screenshot + spoken command -> Gemini -> perform actions. */
+              fun letGeminiAct(command: String) {
+                  Thread {
+                      try {
+                          val screenInfo = readScreenTree(rootInActiveWindow)
+                          val screenshot = takeScreenshotBase64()
+                          val apiKey = getSharedPreferences("ultron", MODE_PRIVATE)
+                              .getString("gemini_key", "") ?: return@Thread
+
+                          val plan = val dm = resources.displayMetrics
+                          GeminiClient.ask(apiKey, command, screenInfo, screenshot,
+                              "${dm.widthPixels}x${dm.heightPixels}")
+                          execute(plan)
+                      } catch (e: Exception) { e.printStackTrace() }
+                  }.start()
+              }
+
+              private fun readScreenTree(root: AccessibilityNodeInfo?, depth: Int = 0): String {
+                  if (root == null || depth > 12) return ""
+                  val sb = StringBuilder()
+                  val label = root.text ?: root.contentDescription
+                  if (label != null || root.isClickable || root.isEditable) {
+                      val r = Rect(); root.getBoundsInScreen(r)
+                      if (r.width() > 0 && r.height() > 0) {
+                          sb.append("- \"").append(label ?: "").append("\"")
+                          if (root.isClickable) sb.append(" [button]")
+                          if (root.isEditable) sb.append(" [text field]")
+                          sb.append(" center=").append(r.centerX()).append(",").append(r.centerY()).append("\n")
+                      }
+                  }
+                  for (i in 0 until root.childCount)
+                      sb.append(readScreenTree(root.getChild(i), depth + 1))
+                  return sb.toString()
+              }
+
+              private fun openApp(name: String) {
+                  val pm = packageManager
+                  val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+                  val match = pm.queryIntentAc
+                                        it.loadLabel(pm).toString().equals(name.trim(), ignoreCase = true) }
+                      ?: pm.queryIntentActivities(intent, 0).firstOrNull {
+                      it.loadLabel(pm).toString().contains(name.trim(), ignoreCase = true) }
+                  match?.let {
+                      startActivity(pm.getLaunchIntentForPackage(it.activityInfo.packageName)
+                          ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                  }
+              }
+
+              private fun takeScreenshotBase64(): String {
+                  if (Build.VERSION.SDK_INT < 30) return ""
+                  val latch = java.util.concurrent.CountDownLatch(1)
+                  var b64 = ""
+                  takeScreenshot(Display.DEFAULT_DISPLAY, mainExecutor,
+                      object : TakeScreenshotCallback {
+                          override fun onSuccess(shot: ScreenshotResult) {
+                              try {
+                                  val hw = Bitmap.wrapHardwareBuffer(shot.hardwareBuffer, shot.colorSpace)
+                                  val bitmap = hw?.copy(Bitmap.Config.ARGB_8888, false)
+                                  val stream = ByteArrayOutputStream()
+                                  bitmap?.compress(Bitmap.CompressFormat.JPEG, 70, stream)
+                                  b64 = Base64.getEncoder().encodeToString(stream.toByteArray())
+                              } finally {
+                                  shot.hardwareBuffer.close()
+                                  latch.countDown()
+                              }
+                          }
+                          override fun onFailure(code: Int) { latch.countDown() }
+                      })
+                  latch.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                  return b64
+              }
+
+              /** Executes the simple action plan Gemini returns (JSON lines). */
+              private fun execute(plan: String) {
+                  plan.lines().forEach { line ->
+                      val p = line.trim()
+                      when {
+                          p.startsWith("TAP ") -> {              // TAP 540 1200
+                              val (x, y) = p.removePrefix("TAP ").split(" ").map { it.toFloat() }
+                              tap(x, y)
+                          }
+                          p.startsWith("SWIPE ") -> {          // SWIPE 540 1500 540 500
+                              val v = p.removePrefix("SWIPE ").split(" ").map { it.toFloat() }
+                              swipe(v[0], v[1], v[2], v[3])
+                          }
+                          p.startsWith("TYPE ") -> type(p.removePrefix("TYPE "))
+                          p.startsWith("OPEN ") -> openApp(p.removePrefix("OPEN "))
+                          p == "HOME" -> performGlobalAction(GLOBAL_ACTION_HOME)
+                          p == "BACK" -> performGlobalAction(GLOBAL_ACTION_BACK)
+                          p.startsWith("SAY ") -> Handler(Looper.getMainLooper()).post {
+                              Toast.makeText(this, p.removePrefix("SAY "), Toast.LENGTH_LONG).show() }
+                          p.startsWith("SLEEP ") -> Thread.sleep(p.removePrefix("SLEEP ").toLong())
+                      }
+                      Thread.sleep(400)
+                  }
+              }
+
+              private fun tap(x: Float, y: Float) {
+                  val path = Path().apply { moveTo(x, y) }
+                  val stroke = GestureDescription.StrokeDescription(path, 0, 80)
+                  dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
+              }
+
+              private fun swipe(x1: Float, y1: Float, x2: Float, y2: Float) {
+                  val path = Path().apply { moveTo(x1, y1); lineTo(x2, y2) }
+                  val stroke = GestureDescription.StrokeDescription(path, 0, 350)
+                  dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
+              }
+
+              private fun type(text: String) {
+                  // Simple approach: focus the first editable field and set text.
+                  val editable = findEditable(rootInActiveWindow)
+                  editable?.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT,
+                      Bundle().apply { putCharSequence(
+                          AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text) })
+              }
+
+              private fun findEditable(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+                  if (node == null) return null
+                  if (node.isEditable) return node
+                  for (i in 0 until node.childCount) {
+                      val f = findEditable(node.getChild(i)); if (f != null) return f
+                  }
+                  return null
+              }
+
+              fun boundsOf(node: AccessibilityNodeInfo): Rect {
+                  val r = Rect(); node.getBoundsInScreen(r); return r
+              }
+
+              override fun onDestroy() { instance = null; super.onDestroy() }
+          }
+          ULTRON_EOF_7
+          mkdir -p "$(dirname 'app/src/main/java/com/ultron/assistant/UltronService.kt')"
+          cat > 'app/src/main/java/com/ultron/assistant/UltronService.kt' <<'ULTRON_EOF_7'
+          package com.ultron.assistant
+
+          import android.app.Notification
+          import android.app.NotificationChannel
+          import android.app.NotificationManager
+          import android.app.PendingIntent
+          import android.app.Service
+          import android.content.Intent
+          import android.content.pm.ServiceInfo
+          import android.os.Build
+          import android.os.Bundle
+          import android.os.Handler
+          import android.os.IBinder
+          import android.os.Looper
+          import android.speech.RecognitionListener
+          import android.speech.RecognizerIntent
+          import android.speech.SpeechRecognizer
+
+          /**
+           * Foreground service that keeps listening for the word "Ultron" using the
+           * phone's built-in speech recognition (no extra keys or accounts needed).
+           * Saying "Ultron search for shoes" works in one go; saying just "Ultron"
+           * makes it listen for the command next.
+           */
+          class UltronService : Service() {
+
+              private val CHANNEL_ID = "ultron"
+              private val handler = Handler(Looper.getMainLooper())
+              private var recognizer: SpeechRecognizer? = null
+              private var running = false
+              private val wakeVariants = listOf("ultron", "altron", "oltron", "ultran", "ultrin", "ultrun")
+
+              override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+                  createNotificationChannel()
+                  val notif: Notification = Notification.Builder(this, CHANNEL_ID)
+                      .setContentTitle("Ultron")
+                      .setContentText("Listening... say \"Ultron\"")
+                      .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+                      .setContentIntent(PendingIntent.getActivity(
+                          this, 0, Intent(this, MainActivity::class.java),
+                          PendingIntent.FLAG_IMMUTABLE))
+                      .build()
+
+                  if (Build.VERSION.SDK_INT >= 34)
+                      startForeground(1, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+                  else startForeground(1, notif)
+
+                  if (!running) { running = true; listenForWakeWord() }
+                  return START_STICKY
+              }
+
+              private fun listenForWakeWord(delayMs: Long = 0) {
+                  handler.postDelayed({
+                      if (!running) return@postDelayed
+                      recognizer?.destroy()
+                      val rec = SpeechRecognizer.createSpeechRecognizer(this)
+                      recognizer = rec
+                      val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                          putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                              RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                          putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
+                          putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
+                      }
+                      rec.setRecognitionListener(object : RecognitionListener {
+                          override fun onResults(results: Bundle) {
+                              val all = results.getStringArrayList(
+                                  SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
+                              handleHeard(all)
+                          }
+                          override fun onError(error: Int) {
+                              if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
+                                  running = false; stopSelf(); return
+                              }
+                              val wait = if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) 1500L else 500L
+                              listenForWakeWord(wait)
+                          }
+                          override fun onReadyForSpeech(params: Bundle?) {}
+                          override fun onBeginningOfSpeech() {}
+                          override fun onRmsChanged(rmsdB: Float) {}
+                          override fun onBufferReceived(buffer: ByteArray?) {}
+                          override fun onEndOfSpeech() {}
+                          override fun onPartialResults(partialResults: Bundle?) {}
+                          override fun onEvent(eventType: Int, params: Bundle?) {}
+                      })
+                      rec.startListening(intent)
+                  }, delayMs)
+              }
+
+              private fun handleHeard(candidates: List<String>) {
+                  for (text in candidates) {
+                      val lower = text.lowercase()
+                      val word = wakeVariants.firstOrNull { lower.contains(it) } ?: continue
+                      val command = text.substring(lower.indexOf(word) + word.length)
+                          .trim(' ', ',', '.')
+                      if (command.isNotEmpty()) {
+                          UltronAccessibilityService.instance?.letGeminiAct(command)
+                          listenForWakeWord(1000)
+                      } else {
+                          // Only "Ultron" was said -> now listen for the command
+                          recognizer?.destroy()
+                          CommandListener.listen(applicationContext,
+                              onDone = { listenForWakeWord(500) }
+                          ) { spoken -> UltronAccessibilityService.instance?.letGeminiAct(spoken) }
+                      }
+                      return
+                  }
+                  listenForWakeWord(200)
+              }
+
+              private fun createNotificationChannel() {
+                  val ch = NotificationChannel(CHANNEL_ID, "Ultron", NotificationManager.IMPORTANCE_LOW)
+                  getSystemService(NotificationManager::class.java).createNotificationChannel(ch)
+              }
+
+              override fun onDestroy() {
+                  running = false
+                  handler.removeCallbacksAndMessages(null)
+                  recognizer?.destroy()
+                  super.onDestroy()
+              }
+              override fun onBind(intent: Intent?): IBinder? = null
+          }
+          ULTRON_EOF_7
+          mkdir -p "$(dirname 'app/src/main/res/layout/activity_main.xml')"
+          cat > 'app/src/main/res/layout/activity_main.xml' <<'ULTRON_EOF_7'
+          <?xml version="1.0" encoding="utf-8"?>
+          <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+              android:orientation="vertical"
+              android:padding="24dp"
+              android:gravity="center_horizontal"
+              android:layout_width="match_parent"
+              android:layout_height="match_parent">
+
+              <TextView
+                  android:layout_width="wrap_content"
+                  android:layout_height="wrap_content"
+                  android:text="ULTRON"
+                  android:textSize="32sp"
+                  android:textStyle="bold" />
+
+              <TextView
+                  android:layout_width="wrap_content"
+                  android:layout_height="wrap_content"
+                  android:text="Say &quot;Ultron&quot; anywhere, even with the screen off. Then give a command."
+                  android:textAlignment="center"
+                  android:layout_marginTop="8dp" />
+
+              <EditText
+                  android:id="@+id/etGeminiKey"
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:hint="Gemini API key (free at aistudio.google.com)"
+                  android:layout_marginTop="24dp" />
+
+              <Button
+                  android:id="@+id/btnStart"
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:text="Activate Ultron"
+                  android:layout_marginTop="24dp" />
+
+              <Button
+                  android:id="@+id/btnAccessibility"
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:text="Enable Screen Access (required)"
+                  android:layout_marginTop="8dp" />
+
+              <TextView
+                  android:id="@+id/tvStatus"
+                  android:layout_width="wrap_content"
+                  android:layout_height="wrap_content"
+                  android:text="Status: inactive"
+                  android:layout_marginTop="24dp" />
+          </LinearLayout>
+          ULTRON_EOF_7
+          mkdir -p "$(dirname 'app/src/main/res/values/strings.xml')"
+          cat > 'app/src/main/res/values/strings.xml' <<'ULTRON_EOF_7'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources><string name="app_name">Ultron</string></resources>
+          ULTRON_EOF_7
+          mkdir -p "$(dirname 'app/src/main/res/values/themes.xml')"
+          cat > 'app/src/main/res/values/themes.xml' <<'ULTRON_EOF_7'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <style name="Theme.Ultron" parent="Theme.Material3.DayNight.NoActionBar" />
+          </resources>
+          ULTRON_EOF_7
+          mkdir -p "$(dirname 'app/src/main/res/xml/ultron_service_config.xml')"
+          cat > 'app/src/main/res/xml/ultron_service_config.xml' <<'ULTRON_EOF_7'
+          <?xml version="1.0" encoding="utf-8"?>
+          <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+              android:accessibilityEventTypes="typeWindowStateChanged|typeViewClicked"
+              android:accessibilityFeedbackSummary="Ultron sees your screen and acts for you"
+              android:accessibilityFlags="flagRetrieveInteractiveWindows|flagReportViewIds"
+              android:canPerformGestures="true"
+              android:canTakeScreenshot="true"
+              android:canRetrieveWindowContent="true"
+              android:notificationTimeout="100" />
+          ULTRON_EOF_7
+          mkdir -p "$(dirname 'build.gradle.kts')"
+          cat > 'build.gradle.kts' <<'ULTRON_EOF_7'
+          plugins {
+              id("com.android.application") version "8.5.2" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+          }
+          ULTRON_EOF_7
+          mkdir -p "$(dirname 'gradle.properties')"
+          cat > 'gradle.properties' <<'ULTRON_EOF_7'
+          org.gradle.jvmargs=-Xmx2048m
+          android.useAndroidX=true
+          kotlin.code.style=official
+          ULTRON_EOF_7
+          mkdir -p "$(dirname 'settings.gradle.kts')"
+          cat > 'settings.gradle.kts' <<'ULTRON_EOF_7'
+          pluginManagement {
+              repositories { google(); mavenCentral(); gradlePluginPortal() }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories { google(); mavenCentral() }
+          }
+          rootProject.name = "Ultron"
+          include(":app")
+          ULTRON_EOF_7
+      - name: Build APK
+        run: |
+          cd ultron
+          gradle assembleDebug --stacktrace
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ultron-apk
+          path: ultron/app/build/outputs/apk/debug/*.apk
